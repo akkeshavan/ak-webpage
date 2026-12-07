@@ -22,19 +22,6 @@ title: Home
   </div>
 </div>
 
-<section id="tutorials" class="tutorials-section">
-  <h2>Tutorials</h2>
-  <p class="section-desc">Hands-on guides to compilers, runtimes, and building systems from first principles.</p>
-  <ul class="tutorial-list">
-    {% for t in tutorials.list %}
-    <li>
-      <a href="{{ '/tutorials/' | url }}{{ t.slug }}/">{{ t.title }}</a>
-      <span class="tutorial-intro">{{ t.introSummary }}</span>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
-
 <section id="writing" class="writing-section">
   <h2>Writing</h2>
   <p class="section-desc">Long-form pieces on formal verification, compilers, and building systems that stay correct.</p>
@@ -70,6 +57,19 @@ title: Home
     <li>
       <a href="{{ p.url }}" {% if p.external %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ p.title }}</a>
       <span class="project-desc">{{ p.description | safe }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section id="tutorials" class="tutorials-section">
+  <h2>Tutorials</h2>
+  <p class="section-desc">Hands-on guides to compilers, runtimes, and building systems from first principles.</p>
+  <ul class="tutorial-list">
+    {% for t in tutorials.list %}
+    <li>
+      <a href="{{ '/tutorials/' | url }}{{ t.slug }}/">{{ t.title }}</a>
+      <span class="tutorial-intro">{{ t.introSummary }}</span>
     </li>
     {% endfor %}
   </ul>
