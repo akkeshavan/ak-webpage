@@ -296,6 +296,8 @@ return_type = "double"
 
 The source is at [akkeshavan/jcrucible](https://github.com/akkeshavan/jcrucible). It is early, it has been tested on limited examples, and it finds real bugs on the cases it has seen.
 
+If this was useful, the same approach applied to C++ → Rust ports is written up in **[Crucible: An Eight-Layer Verification Pipeline for LLM-Ported Rust](../crucible-an-eight-layer-verification-pipeline/)**. That post covers the three real CVEs that motivated the whole project — sudo-rs, rust-openssl, mp4parse — and the Z3 symbolic execution engine that sits at the core of both tools.
+
 ---
 
 *Anand Keshavan — December 2026*
