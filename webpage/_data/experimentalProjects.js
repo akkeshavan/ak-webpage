@@ -8,7 +8,7 @@ module.exports = [
   {
     title: "Spectre",
     description: "A formal specification language and Rust verification toolchain inspired by TLA+ and Quint. Model a system as a state machine, write invariants and temporal properties, and let Spectre exhaustively explore every reachable state. A refinement map connects the Rust implementation to the formal model, covering counterexample-guided repair, conformance testing, and runtime monitoring. <a href=\"https://github.com/BoundlessProducts/spectre/raw/main/docs/spectre-book.pdf\" target=\"_blank\" rel=\"noopener noreferrer\">Read the Spectre book</a> for the full language reference.",
-    url: "https://github.com/BoundlessProducts/spectre",
+    url: "https://boundlessproducts.github.io/spectre/",
     external: true,
   },
   {
