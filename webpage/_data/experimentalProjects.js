@@ -12,6 +12,12 @@ module.exports = [
     external: true,
   },
   {
+    title: "SpectreTLC",
+    description: "An explicit-state model checker for TLA+, written in Rust. It aims to give the same answers as the Java model checker TLC in less time: on the models benchmarked so far it takes roughly a sixth to a third of TLC's time, on a MacBook and on a Linux server. Very early version, with known gaps. <a href=\"https://akkeshavan.github.io/ak-webpage/blog/spectretlc-teaching-a-model-checker-to-hurry-up/\" target=\"_blank\" rel=\"noopener noreferrer\">Read the blog post</a> for the numbers and the limitations.",
+    url: "https://akkeshavan.github.io/SpectreTLC/",
+    external: true,
+  },
+  {
     title: "lean-qverify",
     description: "Formal verification of quantum circuits: write a circuit in Qiskit, export to OpenQASM 3, and have Lean 4 + Mathlib prove it satisfies a specification — or get a concrete numerical counterexample when it doesn't. Very early experiment, still in progress.",
     url: "https://github.com/akkeshavan/lean-qverify",
