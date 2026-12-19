@@ -1,0 +1,242 @@
+---
+layout: post.njk
+title: "SpectreTLC: Teaching a Model Checker to Hurry Up"
+date: 2026-12-19
+permalink: /blog/spectretlc-teaching-a-model-checker-to-hurry-up/
+---
+<p><em>TLC is the tool that checks TLA+ specifications, and it is written in Java. I wrote a version in Rust to see how much faster it could be. On the 70-odd models I tried, it takes between a sixth and a third of TLC's time and gives the same answers. It is also very early, and this post says where it falls short.</em></p>
+
+<hr>
+
+<h2>Why Bother?</h2>
+
+<p>TLA+ is a language for describing how a system should behave. You write down the states a system can be in and the steps it may take. Then you ask a tool, <strong>TLC</strong>, to try every reachable state and tell you whether something goes wrong. A deadlock, say, or two nodes that each think they are the leader.</p>
+
+<p>TLC is excellent. It has been checking real designs for years. But it has one habit that anyone who uses it will know: <em>you wait</em>. A big model can run for hours, and in that time you drink a lot of tea and learn a lot about your colleagues' biscuit preferences.</p>
+
+<p>TLC is written in Java. That is a perfectly sensible choice, and it is not what I am complaining about. But a program that visits hundreds of millions of states spends its life creating, comparing and throwing away small objects. Java is good at many things. That job leaves it carrying the garbage collector, a runtime that has to warm up, and a lot of objects with headers on them. My hunch was that a program built for this one job, in a language without those costs, could simply do it faster. SpectreTLC is that experiment. It is a hunch I tested, not something I diagnosed.</p>
+
+<p>The rule I set myself was strict: <strong>give the same answers as TLC</strong>, and be quicker. A fast checker that is wrong is just a quick way to be confidently mistaken. My target was half of TLC's time overall, and never worse than three quarters of TLC's time on any single model.</p>
+
+<hr>
+
+<h2>What Is Different Inside</h2>
+
+<p>SpectreTLC is written in Rust. I will keep this short, because the point of the post is the numbers, but there are four ideas worth knowing.</p>
+
+<ul>
+<li><strong>It compiles the specification once.</strong> Each expression turns into a small tree of ready-to-run steps, so it does not re-read the spec for every state.</li>
+<li><strong>States share what they can.</strong> Most states in a model look almost the same as their neighbours. They share the parts that did not change instead of copying them.</li>
+<li><strong>Workers explore level by level.</strong> All states one step from the start, then all states two steps away, and so on. Several threads share each level.</li>
+<li><strong>It notices when threads are getting in each other's way.</strong> Sharing has a price. When many threads touch the same shared data, they slow each other down. SpectreTLC times a small slice on one thread and a larger slice on all of them. If the threads are tripping over each other, it switches to giving each worker its own copies. That check costs a little (about 1 to 3 per cent), and it rescued one model that otherwise got slower as I added workers.</li>
+</ul>
+
+<hr>
+
+<h2>The Two Machines</h2>
+
+<p>I ran everything on two computers, because one machine tells you about one machine.</p>
+
+<table>
+<thead><tr><th></th><th>Mac</th><th>Linux</th></tr></thead>
+<tbody>
+<tr><td>Machine</td><td>MacBook with Apple M3</td><td>Azure <code>D16ds_v6</code> virtual machine</td></tr>
+<tr><td>Processor</td><td>Apple M3, 8 cores: 4 fast, 4 slow</td><td>Intel Xeon Platinum 8573C, 8 identical cores</td></tr>
+<tr><td>Threads</td><td>8 (one per core)</td><td>16 (two per core)</td></tr>
+<tr><td>Memory</td><td>16 GB</td><td>62 GB</td></tr>
+<tr><td>Operating system</td><td>macOS 15.6</td><td>Ubuntu, Linux 7.0</td></tr>
+<tr><td>Java for TLC</td><td>OpenJDK 17.0.14</td><td>OpenJDK 17.0.21</td></tr>
+</tbody>
+</table>
+
+<p>The Mac needs a word of explanation, because its processor is a bit of a snob. The M3 has <strong>four performance cores</strong>, which are fast and thirsty, and <strong>four efficiency cores</strong>, which are slower and sip power. The operating system hands out work as it sees fit. With 1 or 4 workers, your threads mostly land on the fast cores. With 8 workers, half of them end up on the slow ones, and the whole level then waits for the slowest worker to finish. That is why an "8 workers" result on the Mac is not twice as good as a "4 workers" result. It is also why the Mac figures for 8 workers are a little lumpy. TLC suffers from the same thing, so the comparison is fair, but the absolute times are not.</p>
+
+<p>The Linux machine is the polite one. All eight cores are the same, and each has two hardware threads. I used up to 8 workers, so each worker had a core to itself. When I say "the Linux numbers are cleaner", this is why.</p>
+
+<p>On both machines I ran the same TLC 1.8.0 jar and the same SpectreTLC build, at 1, 4 and 8 workers. TLC got 15 minutes (900 seconds) per model. Only models where both tools finished are in the totals below.</p>
+
+<h3>What I Ran, and Where the Specs Come From</h3>
+
+<p>I did not write the specifications myself, apart from the small matrix models. They come from public repositories, pinned to exact commits so the numbers can be repeated:</p>
+
+<ul>
+<li><strong>TLA+ Examples</strong>: the community collection of specifications, <a href="https://github.com/tlaplus/Examples">github.com/tlaplus/Examples</a> (commit <code>efba04f</code>). 39 models were benchmarked.</li>
+<li><strong>Raft in TLA+</strong> (Vanlightly): <a href="https://github.com/Vanlightly/raft-tlaplus">github.com/Vanlightly/raft-tlaplus</a> (commit <code>69ad9d6</code>). It provides PullRaft, KRaft, FlexibleRaft and the others.</li>
+<li><strong>PingCAP TLA+ specs</strong>: <a href="https://github.com/pingcap/tla-plus">github.com/pingcap/tla-plus</a> (commit <code>89c2a393</code>), which includes the transaction and timestamp protocols.</li>
+<li><strong>The feature matrix</strong>: 33 small models of my own, each one a base workload with one language feature changed (sequences, bags, symmetry, liveness, views and so on). A script in the <a href="https://github.com/akkeshavan/SpectreTLC">SpectreTLC repository</a> generates them.</li>
+</ul>
+
+<p>That makes 87 models, listed in full in the <a href="#appendix">appendix</a>. Not every model ran at every worker count. For each worker count I skipped the models that TLC does not finish within the 15-minute limit, so each row of the results has 65 to 70 models that finished in both tools. The code is in the <a href="https://github.com/akkeshavan/SpectreTLC">SpectreTLC repository</a>.</p>
+
+<hr>
+
+<h2>The Results</h2>
+
+<p>The headline figure is wall time: the clock on the wall, from starting the check to getting the answer, added up over all the models that both tools finished. Shorter bars are better.</p>
+
+<div class="chart" role="img" aria-label="Total wall time for TLC and SpectreTLC on the Mac and on Linux at 1, 4 and 8 workers">
+  <div class="legend"><span><i class="sw tlc"></i>TLC (Java)</span><span><i class="sw spectre"></i>SpectreTLC (Rust)</span></div>
+
+  <h4>Mac (Apple M3)</h4>
+  <div class="group"><div class="glabel">1 worker</div>
+    <div class="row"><div class="bar tlc" style="width:90.3%"></div><span>97 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:21.1%"></div><span>23 min</span></div></div>
+  <div class="group"><div class="glabel">4 workers</div>
+    <div class="row"><div class="bar tlc" style="width:74.2%"></div><span>80 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:12.1%"></div><span>13 min</span></div></div>
+  <div class="group"><div class="glabel">8 workers</div>
+    <div class="row"><div class="bar tlc" style="width:44.6%"></div><span>48 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:8.6%"></div><span>9 min</span></div></div>
+
+  <h4>Linux (Intel Xeon)</h4>
+  <div class="group"><div class="glabel">1 worker</div>
+    <div class="row"><div class="bar tlc" style="width:100%"></div><span>108 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:33.4%"></div><span>36 min</span></div></div>
+  <div class="group"><div class="glabel">4 workers</div>
+    <div class="row"><div class="bar tlc" style="width:66.4%"></div><span>72 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:20.1%"></div><span>22 min</span></div></div>
+  <div class="group"><div class="glabel">8 workers</div>
+    <div class="row"><div class="bar tlc" style="width:54.4%"></div><span>59 min</span></div>
+    <div class="row"><div class="bar spectre" style="width:17.0%"></div><span>18 min</span></div></div>
+</div>
+
+<p>The same numbers in a table, with the seconds and the ratio:</p>
+
+<table>
+<thead><tr><th>Machine</th><th>Workers</th><th>Models</th><th>TLC</th><th>SpectreTLC</th><th>SpectreTLC as share of TLC</th></tr></thead>
+<tbody>
+<tr><td>Mac</td><td>1</td><td>66</td><td>5,839 s</td><td>1,362 s</td><td><strong>23%</strong> (4.3× faster)</td></tr>
+<tr><td>Mac</td><td>4</td><td>69</td><td>4,798 s</td><td>782 s</td><td><strong>16%</strong> (6.1× faster)</td></tr>
+<tr><td>Mac</td><td>8</td><td>68</td><td>2,883 s</td><td>556 s</td><td><strong>19%</strong> (5.2× faster)</td></tr>
+<tr><td>Linux</td><td>1</td><td>65</td><td>6,465 s</td><td>2,158 s</td><td><strong>33%</strong> (3.0× faster)</td></tr>
+<tr><td>Linux</td><td>4</td><td>69</td><td>4,293 s</td><td>1,302 s</td><td><strong>30%</strong> (3.3× faster)</td></tr>
+<tr><td>Linux</td><td>8</td><td>70</td><td>3,515 s</td><td>1,098 s</td><td><strong>31%</strong> (3.2× faster)</td></tr>
+</tbody>
+</table>
+
+<p>Two things to keep in mind. The set of models differs by a model or two from row to row, because a few runs finish for one worker count and not for another, so compare ratios within a row, not times between rows. And the totals are dominated by the long models. A few quick ones are far faster than the totals suggest, as the next table shows.</p>
+
+<h3>Model by Model: Median, Average, Best and Worst</h3>
+
+<p>Totals are ruled by the long runs, so here is the same data model by model. Each figure is SpectreTLC's time as a share of TLC's, for one model (lower is better). "Average" is the plain mean of those shares.</p>
+
+<table>
+<thead><tr><th>Machine</th><th>Workers</th><th>Median</th><th>Average</th><th>Best</th><th>Worst</th></tr></thead>
+<tbody>
+<tr><td>Mac</td><td>1</td><td>30%</td><td>26%</td><td>0.2% (<code>MCReachable</code>)</td><td>53% (<code>DijkstraMutex Safety-4</code>)</td></tr>
+<tr><td>Mac</td><td>4</td><td>27%</td><td>24%</td><td>0.04% (<code>ElevatorLivenessLarge</code>)</td><td>56% (<code>chan_sym</code>)</td></tr>
+<tr><td>Mac</td><td>8</td><td>26%</td><td>23%</td><td>0.4% (<code>SpanTreeTest5Nodes</code>)</td><td>50% (<code>chan_sym</code>)</td></tr>
+<tr><td>Linux</td><td>1</td><td>45%</td><td>38%</td><td>0.2% (<code>MCReachable</code>)</td><td>79% (<code>arith</code>)</td></tr>
+<tr><td>Linux</td><td>4</td><td>42%</td><td>38%</td><td>0.2% (<code>ElevatorLivenessLarge</code>)</td><td>76% (<code>chan</code>)</td></tr>
+<tr><td>Linux</td><td>8</td><td>36%</td><td>32%</td><td>0.2% (<code>ElevatorLivenessLarge</code>)</td><td>72% (<code>liveness_sym</code>)</td></tr>
+</tbody>
+</table>
+
+<p>About 65 to 70 models per row. The average sits below the median because a few models are almost instant in SpectreTLC, and they pull it down. The worst cases are all short runs of 2 to 20 seconds. The slowest-looking one, <code>arith</code> on Linux, took 17.1 s against TLC's 21.7 s. No model on either machine was slower than TLC.</p>
+
+<h3>By Collection</h3>
+
+<p>SpectreTLC's time as a share of TLC's, for each group of models (lower is better):</p>
+
+<table>
+<thead><tr><th>Group</th><th>Mac 1 / 4 / 8 workers</th><th>Linux 1 / 4 / 8 workers</th></tr></thead>
+<tbody>
+<tr><td>TLA+ Examples</td><td>22% / 15% / 18%</td><td>30% / 28% / 30%</td></tr>
+<tr><td>Larger real-world specs</td><td>32% / 34% / 33%</td><td>51% / 55% / 47%</td></tr>
+<tr><td>Feature matrix (my own small models)</td><td>33% / 29% / 28%</td><td>47% / 46% / 38%</td></tr>
+</tbody>
+</table>
+
+<p>The Mac does better than Linux in every row, and I should be straight about why. TLC on the Mac is slower relative to Rust on that chip than TLC on the Xeon is. I do not have a tidy explanation of how much of this is the Java runtime on Arm and how much is the Rust code liking the M3's memory. So please read the two machines as two data points, not as a league table of chips.</p>
+
+<h3>Some Highlights (and a Warning About Them)</h3>
+
+<p>A few models went from "go and make lunch" to "blink and you missed it". All on the Mac with 4 workers:</p>
+
+<table>
+<thead><tr><th>Model</th><th>TLC</th><th>SpectreTLC</th></tr></thead>
+<tbody>
+<tr><td>ElevatorLivenessLarge</td><td>867 s</td><td>0.4 s</td></tr>
+<tr><td>SpanTreeTest5Nodes</td><td>522 s</td><td>2.8 s</td></tr>
+<tr><td>MCReachable</td><td>40.5 s</td><td>0.18 s</td></tr>
+<tr><td>MCInnerSerial</td><td>97 s</td><td>1.3 s</td></tr>
+<tr><td>KeyValueStore MCKVSSafetyMedium (a typical, large safety check)</td><td>235 s</td><td>106 s</td></tr>
+</tbody>
+</table>
+
+<p>These are the best cases, and I will not pretend otherwise. The typical model, the median in the table above, took 26 to 30 per cent of TLC's time on the Mac and 36 to 45 per cent on Linux, and the worst model I counted was 79 per cent.</p>
+
+<hr>
+
+<h2>Are the Answers the Same?</h2>
+
+<p>This is the part that matters most. Speed without the right answer is just a quick way to be wrong, so for every model I compared the count of distinct states and the verdict ("no error", or the error found).</p>
+
+<ul>
+<li>On models that run to the end in both tools, the state counts match.</li>
+<li>The counts differ in a handful of cases that I understand. Some specs are random by design (<code>SpanTreeRandom</code>), so TLC's own count changes from run to run. Some matrix models stop at the first error, so the two tools may stop at different points. And on a few of the biggest models, TLC hit its 15-minute limit before it finished, so SpectreTLC's count is the larger, complete one.</li>
+<li>I also have a separate suite of about 167 small checks that compare verdicts with TLC. SpectreTLC passes about 158 of them. Six cases fail on TLC's side, and three or four are wrong in SpectreTLC. The ones that are wrong are all of the "possible" kind, a family of properties I have not fully matched yet.</li>
+</ul>
+
+<hr>
+
+<h2>Limitations (At the Moment)</h2>
+
+<p>This is an early version. It was built and measured by one person, and it shows. Here is where it falls short.</p>
+
+<ul>
+<li><strong>Not every TLA+ feature is covered.</strong> The test suite above is the best guide to what works. If your spec uses something unusual, expect to find a gap.</li>
+<li><strong>Some answers are still wrong.</strong> Three or four verdicts in the comparison suite differ from TLC. I would not use SpectreTLC for a result you plan to rely on without cross-checking with TLC.</li>
+<li><strong>It is hungrier for memory on the big models.</strong> I gave it a 12 GB budget on the 16 GB Mac. On the seven largest models, five stop on that budget on the Mac. On Linux, two stop on the budget and two reach the 15-minute limit. One of them, <code>KRaft</code>, finished on the Mac in an earlier run and ran out of memory in the latest. I have not found out why yet.</li>
+<li><strong>It does not beat TLC by the same margin everywhere.</strong> On Linux, three small cells (2 to 46 seconds each) sit at 75 to 79 per cent of TLC's time, which is just over my own 75 per cent limit: <code>GameOfLife</code> and <code>chan</code> with 1 worker, <code>arith</code> with 1 worker and <code>chan</code> with 4 workers.</li>
+<li><strong>The measurements are single runs.</strong> Every figure comes from one run per model, per worker count. On runs of a few seconds, noise can move a number by 20 to 50 per cent, and I saw it do exactly that. I checked the suspicious ones with repeated runs, and they were noise, but small differences should be read with suspicion.</li>
+<li><strong>Eight workers on the Mac is not a clean test,</strong> for the reason given above.</li>
+<li><strong>Only two kinds of machine so far.</strong> Apple M3 and one Intel Xeon. Nothing yet on AMD, or on other Arm servers.</li>
+<li><strong>The contention check is crude.</strong> It costs 1 to 3 per cent on models that do not need it, and a cheaper version is on my list.</li>
+</ul>
+
+<hr>
+
+<h2>Where This Goes Next</h2>
+
+<p>These are intentions, not promises. In rough order:</p>
+
+<ol>
+<li><strong>Close the wrong verdicts.</strong> Nothing else matters if the answers differ. The "possible" properties come first.</li>
+<li><strong>Work out the memory.</strong> Find why <code>KRaft</code> now runs out on the Mac, and make states smaller so the big models fit.</li>
+<li><strong>Bring the last few slow cells under the line.</strong> <code>GameOfLife</code>, <code>arith</code> and <code>chan</code>, plus a cheaper contention check.</li>
+<li><strong>Cover more of TLA+.</strong> Widen the set of specs it can run, using real specifications people send me.</li>
+<li><strong>More machines.</strong> Run the same benchmark on AMD and Arm Linux, so the results do not rest on two computers.</li>
+<li><strong>Make it easy to try.</strong> Prebuilt binaries for Mac and Linux, and a tidy way to rerun every number in this post yourself with the benchmark scripts.</li>
+</ol>
+
+<hr>
+
+<h2>The Short Version</h2>
+
+<p>TLC is a mature, trusted tool. SpectreTLC is a young Rust program that does the same job, mostly gets the same answers, and takes about a sixth to a third of the time on the models I tried. On a MacBook it took 23 minutes to do what TLC does in 97. On a Linux server it took 36 minutes against TLC's 108. It is early, it has gaps, and some of its answers are still wrong. So think of it as a promising prototype, and not yet something to bet your design review on.</p>
+
+<p><strong>Code:</strong> <a href="https://github.com/akkeshavan/SpectreTLC">github.com/akkeshavan/SpectreTLC</a> (MIT licence), with the benchmark scripts. Project page: <a href="https://akkeshavan.github.io/SpectreTLC/">akkeshavan.github.io/SpectreTLC</a>.</p>
+
+<p>If you try it on a spec and it disagrees with TLC, I would very much like to hear about it. That is the most useful bug report there is. In the meantime, there is the tea.</p>
+
+
+<hr>
+
+<h2 id="appendix">Appendix: Every Model That Was Benchmarked</h2>
+
+<p>87 models in four sets. Each name links to its source folder at the commit used. Names in the form <code>folder/model</code> are a specification folder and the model (configuration) checked in it.</p>
+
+<h3>TLA+ Examples (39 models)</h3>
+<ul class="speclist"><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/CheckpointCoordination">CheckpointCoordination/MCCheckpointCoordination</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/CheckpointCoordination">CheckpointCoordination/MCCheckpointCoordinationFailure</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/CoffeeCan">CoffeeCan/CoffeeCan1000Beans</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/CoffeeCan">CoffeeCan/CoffeeCan3000Beans</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/FiniteMonotonic">FiniteMonotonic/APReplicatedLog</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/FlashProtocol">FlashProtocol/MCFlashWithMutexLive</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/GameOfLife">GameOfLife/GameOfLife</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/KeyValueStore">KeyValueStore/MCKVSSafetyMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/KeyValueStore">KeyValueStore/MCKVSSafetySmall</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/LeastCircularSubstring">LeastCircularSubstring/MCLeastCircularSubstringMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MisraReachability">MisraReachability/MCParReach</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MisraReachability">MisraReachability/MCReachable</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiCarElevator">MultiCarElevator/ElevatorLivenessLarge</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiCarElevator">MultiCarElevator/ElevatorLivenessMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiCarElevator">MultiCarElevator/ElevatorSafetyLarge</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiCarElevator">MultiCarElevator/ElevatorSafetyMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiPaxos-SMR">MultiPaxos-SMR/MultiPaxos_MC</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/MultiPaxos-SMR">MultiPaxos-SMR/MultiPaxos_MC_small</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/NanoBlockchain">NanoBlockchain/MCNanoMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SimplifiedFastPaxos">SimplifiedFastPaxos/FastPaxos</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SingleLaneBridge">SingleLaneBridge/MC</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SlushProtocol">SlushProtocol/SlushMedium</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SlushProtocol">SlushProtocol/SlushSmall</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SpanningTree">SpanningTree/SpanTreeRandom</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SpanningTree">SpanningTree/SpanTreeTest5Nodes</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/SpecifyingSystems">SpecifyingSystems/AdvancedExamples/MCInnerSerial</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/aba-asyn-byz">aba-asyn-byz/aba_asyn_byz</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/allocator">allocator/AllocatorImplementation</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/bcastFolklore">bcastFolklore/APbcastFolklore</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/bcastFolklore">bcastFolklore/bcastFolklore</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/bosco">bosco/APbosco</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/bosco">bosco/bosco</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/braf">braf/BufferedRandomAccessFile</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/cf1s-folklore">cf1s-folklore/cf1s_folklore</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/dag-consensus">dag-consensus/TLCSailfish1</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/dijkstra-mutex">dijkstra-mutex/DijkstraMutex.toolbox/LSpec-model/MC</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/dijkstra-mutex">dijkstra-mutex/DijkstraMutex.toolbox/Safety-4-processors/MC</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/lamport_mutex">lamport_mutex/MCLamportMutex</a></code></li><li><code><a href="https://github.com/tlaplus/Examples/tree/efba04f0a2b0bafea3959d7564c0a3d4019b1cea/specifications/transaction_commit">transaction_commit/PaxosCommit</a></code></li></ul>
+
+<h3>Larger real-world specifications (8 models)</h3>
+<ul class="speclist"><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/pull-raft">raft-tlaplus/pull-raft/PullRaft</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/pull-raft">raft-tlaplus/pull-raft/PullRaftVariant2</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/CollapseRollbacks/Test1</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/DistributedTransaction/Test2</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/DistributedTransaction/Test5</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/OptimizedCommitTS/Test1</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/Percolator/Test1</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/ResolvedTS/MC</a></code></li></ul>
+
+<h3>Big models (7 models, 4 workers only)</h3>
+<p>These take a long time. They were run once, at 4 workers, and are not part of the totals above.</p>
+<ul class="speclist"><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/flexible-raft">raft-tlaplus/flexible-raft/FlexibleRaft</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/pull-raft">raft-tlaplus/pull-raft/KRaft</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/pull-raft">raft-tlaplus/pull-raft/KRaftWithReconfig</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/raft-and-fsync">raft-tlaplus/raft-and-fsync/RaftFsync</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/standard-raft">raft-tlaplus/standard-raft/Raft</a></code></li><li><code><a href="https://github.com/Vanlightly/raft-tlaplus/tree/69ad9d6092f1ff32536726e4dd945e306bc1b73d/specifications/standard-raft">raft-tlaplus/standard-raft/RaftWithReconfigJointConsensus</a></code></li><li><code><a href="https://github.com/pingcap/tla-plus/tree/89c2a393da2e677561ee71dd1694e5f3cf3fe8b7">tla-plus/DistributedTransaction/Test1</a></code></li></ul>
+
+<h3>Feature matrix (33 small models)</h3>
+<p>Generated by the SpectreTLC repository's feature-matrix script. Each name is one base workload with one feature changed.</p>
+<ul class="speclist"><li><code>action_constraint</code></li><li><code>arith</code></li><li><code>bags</code></li><li><code>chan</code></li><li><code>chan_sym</code></li><li><code>choose</code></li><li><code>core</code></li><li><code>deadlock</code></li><li><code>init_funcsets</code></li><li><code>instance</code></li><li><code>inv_heavy</code></li><li><code>inv_let</code></li><li><code>inv_recursive</code></li><li><code>leads_to</code></li><li><code>liveness</code></li><li><code>liveness_sym</code></li><li><code>misc_ops</code></li><li><code>seq_ops</code></li><li><code>servers4</code></li><li><code>servers4_sym</code></li><li><code>servers5_sym</code></li><li><code>state_constraint</code></li><li><code>step_property</code></li><li><code>subset_next</code></li><li><code>sym</code></li><li><code>sym_two_sets</code></li><li><code>view_calc</code></li><li><code>view_calc_sym</code></li><li><code>view_pick</code></li><li><code>view_pick_sym</code></li><li><code>violation_deep</code></li><li><code>violation_shallow</code></li><li><code>violation_sym</code></li></ul>
